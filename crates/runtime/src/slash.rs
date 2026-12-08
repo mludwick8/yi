@@ -1027,4 +1027,184 @@ fn prompt_body(json: &str) -> Result<(String, Vec<String>), String> {
     Ok((parts.join("\n\n"), skipped))
 }
 
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
 
+    use yi_ai::faux::{faux_assistant_message, faux_model, faux_text};
+    use yi_types::message::StopReason;
+
+    use crate::provider::ProviderStream;
+    use crate::session::{AgentSession, SessionConfig};
+
+    fn idle_session() -> AgentSession {
+        let provider = Arc::new(ProviderStream::new(None));
+        provider.queue_faux(vec![faux_assistant_message(
+            vec![faux_text("taken")],
+            StopReason::Stop,
+        )]);
+        AgentSession::new(
+            SessionConfig {
+                system_prompt: String::new(),
+                model: faux_model(),
+                thinking_level: None,
+                tool_execution: yi_loop::ExecutionMode::Sequential,
+            },
+            provider,
+        )
+    }
+
+    #[tokio::test]
+    async fn queue_on_an_idle_session_starts_that_message() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let session = idle_session();
+        let said = super::run(&session, "queue", "one more thing").ok_or("queue is a verb")?;
+        assert_eq!(said, "/queue: started");
+        session.wait_idle().await;
+        let asked = format!("{:?}", session.messages());
+        assert!(asked.contains("one more thing"), "{asked}");
+        Ok(())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn queue_during_a_turn_waits_until_that_turn_ends()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let provider = Arc::new(ProviderStream::new(None));
+        let reply = |text: &str| faux_assistant_message(vec![faux_text(text)], StopReason::Stop);
+        provider.queue_faux_timed(vec![
+            (reply("first"), std::time::Duration::from_millis(200)),
+            (reply("second"), std::time::Duration::from_millis(0)),
+        ]);
+        let session = AgentSession::new(
+            SessionConfig {
+                system_prompt: String::new(),
+                model: faux_model(),
+                thinking_level: None,
+                tool_execution: yi_loop::ExecutionMode::Sequential,
+            },
+            provider,
+        );
+        session.prompt("start")?;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while session.status() != crate::Status::Running {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the turn never started"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        let said = super::run(&session, "queue", "after this").ok_or("queue is a verb")?;
+        assert_eq!(said, "/queue: queued to run after this turn");
+        session.wait_idle().await;
+        let asked = format!("{:?}", session.messages());
+        let at = |needle: &str| {
+            asked
+                .find(needle)
+                .ok_or(format!("{needle} missing: {asked}"))
+        };
+        assert!(at("first")? < at("after this")?, "{asked}");
+        assert!(at("after this")? < at("second")?, "{asked}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn queue_with_no_message_starts_nothing() -> Result<(), Box<dyn std::error::Error>> {
+        let session = idle_session();
+        let said = super::run(&session, "queue", "  ").ok_or("queue is a verb")?;
+        assert_eq!(said, "/queue needs the message to run next");
+        assert!(
+            !format!("{:?}", session.messages()).contains("one more thing"),
+            "{:?}",
+            session.messages()
+        );
+        assert_eq!(session.status(), crate::Status::Idle);
+        Ok(())
+    }
+
+    fn compactable_session(provider: Arc<ProviderStream>, keep_recent_tokens: u64) -> AgentSession {
+        let mut session = AgentSession::new(
+            SessionConfig {
+                system_prompt: String::new(),
+                model: faux_model(),
+                thinking_level: None,
+                tool_execution: yi_loop::ExecutionMode::Sequential,
+            },
+            provider,
+        );
+        session.enable_compaction_with(yi_context::Settings {
+            enabled: true,
+            reserve_tokens: yi_context::Tokens(16_384),
+            keep_recent_tokens: yi_context::Tokens(keep_recent_tokens),
+        });
+        session
+    }
+
+    #[tokio::test]
+    async fn compact_on_an_idle_session_compacts_immediately()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let provider = Arc::new(ProviderStream::new(None));
+        provider.queue_faux(vec![
+            faux_assistant_message(vec![faux_text(&"x".repeat(400))], StopReason::Stop),
+            faux_assistant_message(vec![faux_text("## Goal\nCompacted now")], StopReason::Stop),
+        ]);
+        let session = compactable_session(provider, 10);
+        session.prompt("first turn with enough content to trigger compaction")?;
+        session.wait_idle().await;
+
+        let said = super::compact(&session, "keep the API details").await;
+        assert_eq!(said, "compacted");
+        assert!(matches!(
+            session.messages().first(),
+            Some(yi_types::message::AgentMessage::CompactionSummary { summary, .. })
+                if summary.contains("Compacted now")
+        ));
+        assert!(
+            !session.compactor().ok_or("missing compactor")?.scheduled(),
+            "an applied /compact must not leave compaction scheduled"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn compact_with_nothing_to_compact_does_not_schedule()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let provider = Arc::new(ProviderStream::new(None));
+        let session = compactable_session(provider, 20_000);
+        let said = super::compact(&session, "").await;
+        assert_eq!(said, "nothing to compact");
+        assert!(
+            !session.compactor().ok_or("missing compactor")?.scheduled(),
+            "nothing to compact must not stay scheduled"
+        );
+        Ok(())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn compact_during_a_turn_schedules_for_turn_end() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let provider = Arc::new(ProviderStream::new(None));
+        let reply = |text: &str| faux_assistant_message(vec![faux_text(text)], StopReason::Stop);
+        provider.queue_faux_timed(vec![(
+            reply("working"),
+            std::time::Duration::from_millis(200),
+        )]);
+        let session = compactable_session(provider, 20_000);
+        session.prompt("start")?;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while session.status() != crate::Status::Running {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the turn never started"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        let said = super::compact(&session, "focus on errors").await;
+        assert_eq!(
+            said,
+            "compaction scheduled for the end of this turn · focus on errors"
+        );
+        assert!(session.compactor().ok_or("missing compactor")?.scheduled());
+        session.wait_idle().await;
+        Ok(())
+    }
+}
