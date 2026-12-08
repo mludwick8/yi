@@ -178,7 +178,12 @@ impl TryFrom<std::collections::BTreeMap<String, CustomProvider>> for Providers {
     type Error = String;
 
     fn try_from(map: std::collections::BTreeMap<String, CustomProvider>) -> Result<Self, String> {
-        let builtin = crate::CATALOG_PROVIDERS.iter().chain(&RESERVED_PROVIDERS);
+        // Incident: the openrelay gateway is configured as a custom provider, and the fork
+        // also carries its catalog; a custom entry overrides the bundled one by id.
+        let builtin = crate::CATALOG_PROVIDERS
+            .iter()
+            .chain(&RESERVED_PROVIDERS)
+            .filter(|id| **id != "openrelay");
         if let Some(taken) = map
             .keys()
             .find(|id| builtin.clone().any(|known| known == id))
