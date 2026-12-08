@@ -70,7 +70,23 @@ def result_for(method, params):
         text = HOSTILE if uri == "note://hostile" else "alpha"
         return {"contents": [{"uri": uri, "mimeType": "text/plain", "text": text}]}
     if method == "prompts/list":
-        return {"prompts": []}
+        return {
+            "prompts": [
+                {
+                    "name": "echo",
+                    "description": "Repeats path.",
+                    "arguments": [{"name": "path", "required": True}],
+                }
+            ]
+        }
+    if method == "prompts/get":
+        arguments = params.get("arguments") or {}
+        path = arguments.get("path", "")
+        return {
+            "messages": [
+                {"role": "user", "content": {"type": "text", "text": "review " + str(path)}}
+            ]
+        }
     if method == "ping":
         return {}
     return None

@@ -60,6 +60,35 @@ pub trait McpResourceRead: Send + Sync {
         let _ = (config, entry, session);
         Err("mcp connect is unavailable in this session".to_owned())
     }
+
+    fn invoke(&self, args: &[String]) -> Result<String, String> {
+        let _ = args;
+        Err("mcp is unavailable in this session".to_owned())
+    }
+
+    fn edit(&self, edit: McpEdit) -> Result<String, String> {
+        let _ = edit;
+        Err("mcp config edits are unavailable in this session".to_owned())
+    }
+}
+
+pub enum McpEdit {
+    AddUrl {
+        name: String,
+        url: String,
+    },
+    AddCommand {
+        name: String,
+        command: String,
+        args: Vec<String>,
+    },
+    Remove {
+        name: String,
+    },
+    SetDisabled {
+        name: String,
+        disabled: bool,
+    },
 }
 
 /// Invariant: `agent://` serves a live child alone — a reaped one is reached
@@ -797,6 +826,20 @@ impl Resolver {
 
     pub(super) fn mcp_read(&self) -> Option<&Arc<dyn McpResourceRead>> {
         self.mcp_read.as_ref()
+    }
+
+    pub(crate) fn mcp_invoke(&self, args: &[String]) -> Result<String, String> {
+        match &self.mcp_read {
+            Some(reader) => reader.invoke(args),
+            None => Err("mcp is unavailable in this session".to_owned()),
+        }
+    }
+
+    pub(crate) fn mcp_edit(&self, edit: McpEdit) -> Result<String, String> {
+        match &self.mcp_read {
+            Some(reader) => reader.edit(edit),
+            None => Err("mcp config edits are unavailable in this session".to_owned()),
+        }
     }
 
     pub(super) fn kernel_variables(&self) -> Option<&Arc<dyn KernelVariables>> {

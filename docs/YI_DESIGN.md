@@ -272,6 +272,7 @@ yi-ai streams one assistant message per request as `AssistantMessageEvent`s on a
   derived from the route. Any other api is faux. Catalog:
   deflated bundle overlaid by `~/.yi/catalog/<provider>.json`, then the `providers` the config
   declares. Model: `--model`, else `models.primary`, else `model`; none is built in.
+- OpenRelay refresh authenticates `GET http://127.0.0.1:31337/models` with its existing credential, maps each short-id model's `protocols` to Yi's native API buckets and loopback bases, and atomically replaces `~/.yi/catalog/openrelay.json` only after a valid nonempty response; it does not fetch models.dev.
 - Web search is a separate non-streaming completion: `models.webSearch`, else the built-in
   `openrouter/deepseek/deepseek-v4-flash`, calls OpenRouter's server-side search with Exa by
   default. This default does not select a primary model.
@@ -506,12 +507,20 @@ a cap. Rule: [`.ruler/045-loud-caps.md`](../.ruler/045-loud-caps.md); test:
 
 ### 7.6 MCP CLI
 MCP is a CLI, never a tool. `yi mcp` runs one-shot: `connect <server> @s`, `close`, `restart`,
-`login`, `logout`, `grep`, `skill`; per session `tools-list|get|call`, `resources-list|read`,
-`prompts-list`, `ping`. It speaks JSON-RPC itself, only yi-cli depends on it, `mcp.enabled` gates
-it. A bare name resolves in `~/.yi/mcp.json`, `.mcp.json`, `.vscode/mcp.json`, `.cursor/mcp.json`.
-The kernel shells out: `rlm.mcp.list_tools|call_tool|reload|close` run `$YI_BIN mcp … --json`;
+`login`, `logout`, `grep`, `skill`, `list`, `reload`; per session `tools-list|get|call`,
+`resources-list|read`, `prompts-list`, `prompt <name>`, `ping`. It speaks JSON-RPC itself, only
+yi-cli depends on it, `mcp.enabled` gates it. A bare name resolves in `~/.yi/mcp.json`,
+`.mcp.json`, `.vscode/mcp.json`, `.cursor/mcp.json`. A `disabled: true` entry is skipped. The
+kernel shells out: `rlm.mcp.list_tools|call_tool|reload|close` run `$YI_BIN mcp … --json`;
 `connect` alone goes through the host, from `~/.yi/mcp.json`. A stdio server starts in `~/.yi`,
 outside every sandbox's writable roots, so its command is an absolute path or on `PATH`.
+The console and the solo TUI type the same client: `/mcp` lists the verbs, and
+`/<server>:<prompt>` fetches that prompt. A result whose first line is `MCP` paints as a railed card. That word is the marker and is not drawn; the rest of the line is the title, in the accent, and `●` `◌` `○` take the status colors. Any other notice stays the flagged callout. The console sends the line through `_yi/slash` to the
+worker that holds the session. The ledger entry is the slash. The prompt text rides that turn
+only, on the unstored request tail, inside the external fence (`source="mcp:<server>"`,
+untrusted). `/mcp add`, `remove`, `enable` and `disable` write `~/.yi/mcp.json` from the composer
+alone. No `yi mcp` verb writes that file, and the kernel connect path still accepts only an entry
+name.
 
 - Owner: [`mcp-cli`](../crates/mcp-cli/src/lib.rs). Settled by: D36, D71, D296.
 

@@ -8,6 +8,7 @@ use yi_types::model::Model;
 /// Deflated by `build.rs`. [`Catalog::bundled`] inflates them once, behind its `OnceLock`.
 const ANTHROPIC_DATA: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/anthropic.zz"));
 const OPENAI_DATA: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/openai.zz"));
+const OPENRELAY_DATA: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/openrelay.zz"));
 const OPENROUTER_DATA: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/openrouter.zz"));
 const CODEX_DATA: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/openai-codex.zz"));
 const GOOGLE_DATA: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/google.zz"));
@@ -16,7 +17,7 @@ const KIMI_DATA: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/kimi.zz"));
 const ANTIGRAVITY_DATA: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/antigravity.zz"));
 const FIREWORKS_DATA: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/fireworks.zz"));
 
-pub const PROVIDERS: [&str; 9] = yi_types::CATALOG_PROVIDERS;
+pub const PROVIDERS: [&str; 10] = yi_types::CATALOG_PROVIDERS;
 
 pub const LYBER_BASE_URL: &str = "https://api.lyber.ai/v1";
 
@@ -90,6 +91,7 @@ impl Catalog {
         for (provider, packed) in PROVIDERS.into_iter().zip([
             ANTHROPIC_DATA,
             OPENAI_DATA,
+            OPENRELAY_DATA,
             OPENROUTER_DATA,
             CODEX_DATA,
             GOOGLE_DATA,

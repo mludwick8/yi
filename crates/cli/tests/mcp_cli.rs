@@ -234,6 +234,30 @@ fn connect_list_call_grep_flow_matches_the_mcpc_examples() -> TestResult {
     let ping = yi_mcp(&home, &["@s", "ping", "--json"])?;
     assert_eq!(ping.code, 0);
 
+    let prompted = yi_mcp(&home, &["@s", "prompt", "echo", "src/app.ts", "--json"])?;
+    assert_eq!(prompted.code, 0, "stderr: {}", prompted.stderr);
+    let prompt: serde_json::Value = serde_json::from_str(prompted.stdout.trim())?;
+    assert_eq!(
+        prompt["messages"][0]["content"]["text"],
+        "review src/app.ts"
+    );
+    let missing = yi_mcp(&home, &["@s", "prompt", "echo"])?;
+    assert_eq!(missing.code, 2, "stderr: {}", missing.stderr);
+    assert!(
+        missing.stderr.contains("missing path"),
+        "{}",
+        missing.stderr
+    );
+
+    Ok(())
+}
+
+#[test]
+fn add_is_not_a_cli_verb() -> TestResult {
+    let home = mcp_home()?;
+    let out = yi_mcp(&home, &["add", "fixture"])?;
+    assert_eq!(out.code, 2, "{}", out.stderr);
+    assert!(out.stderr.contains("unknown command add"), "{}", out.stderr);
     Ok(())
 }
 

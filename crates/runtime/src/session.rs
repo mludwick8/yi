@@ -90,6 +90,7 @@ struct Shared {
     answer: Mutex<answer::Answering>,
     waits: Mutex<Option<Arc<dyn Fn() -> u64 + Send + Sync>>>,
     environment: Mutex<Option<Arc<EnvironmentFn>>>,
+    mcp_tail: Mutex<Option<String>>,
     reuse: Mutex<yi_types::model::Reuse>,
     reclaimed: Arc<Mutex<crate::reclaim::Cut>>,
     #[cfg(debug_assertions)]
@@ -235,6 +236,7 @@ impl AgentSession {
                 signal: InterruptSignal::default(),
                 on_turn_start: Mutex::new(None),
                 environment: Mutex::new(None),
+                mcp_tail: Mutex::new(None),
                 reuse: Mutex::new(yi_types::model::Reuse::Loop),
                 reclaimed: Arc::default(),
                 #[cfg(debug_assertions)]
@@ -783,9 +785,37 @@ impl AgentSession {
     }
 
     pub fn prompt(&self, text: &str) -> Result<(), SessionError> {
+        if self.status() == Status::Running {
+            return Err(SessionError::Busy);
+        }
+        self.clear_mcp_tail();
         self.prompt_message(task(text))
     }
 
+    pub fn prompt_mcp(&self, slash: &str, source: &str, body: &str) -> Result<(), SessionError> {
+        if self.status() != Status::Idle {
+            return Err(SessionError::Busy);
+        }
+        let fenced = crate::ext::fence(source, "untrusted", &crate::ext::sanitize(body), None);
+        if let Ok(mut tail) = self.shared.mcp_tail.lock() {
+            *tail = Some(fenced);
+        }
+        match self.prompt_message(task(slash)) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                self.clear_mcp_tail();
+                Err(error)
+            }
+        }
+    }
+
+    fn clear_mcp_tail(&self) {
+        if let Ok(mut tail) = self.shared.mcp_tail.lock() {
+            *tail = None;
+        }
+    }
+
+    /// Starts an idle session's turn without re-wrapping the message as plain user text.
     pub fn prompt_message(&self, prompt: AgentMessage) -> Result<(), SessionError> {
         self.prompt_requested(prompt, None)
     }

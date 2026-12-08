@@ -410,17 +410,54 @@ impl yi_runtime::fetch::McpResourceRead for McpOneShot {
         let reference = format!("{}:{entry}", config.display());
         run_yi_mcp(&["connect", &reference, &format!("@{session}")])
     }
+
+    fn invoke(&self, args: &[String]) -> Result<String, String> {
+        run_yi_mcp_child(false, args)
+    }
+
+    fn edit(&self, edit: yi_runtime::fetch::McpEdit) -> Result<String, String> {
+        let user = match edit {
+            yi_runtime::fetch::McpEdit::AddUrl { name, url } => {
+                yi_mcp_cli::config::UserEdit::AddUrl { name, url }
+            }
+            yi_runtime::fetch::McpEdit::AddCommand {
+                name,
+                command,
+                args,
+            } => yi_mcp_cli::config::UserEdit::AddCommand {
+                name,
+                command,
+                args,
+            },
+            yi_runtime::fetch::McpEdit::Remove { name } => {
+                yi_mcp_cli::config::UserEdit::Remove { name }
+            }
+            yi_runtime::fetch::McpEdit::SetDisabled { name, disabled } => {
+                yi_mcp_cli::config::UserEdit::SetDisabled { name, disabled }
+            }
+        };
+        yi_mcp_cli::config::edit_user_config(home(), user)
+    }
 }
 
 /// `yi mcp --json <args>` as a child of this binary; its `error:` line is the failure text.
 fn run_yi_mcp(args: &[&str]) -> Result<String, String> {
+    let owned: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
+    run_yi_mcp_child(true, &owned)
+}
+
+fn run_yi_mcp_child(json: bool, args: &[String]) -> Result<String, String> {
     let exe = std::env::current_exe().map_err(|error| error.to_string())?;
     #[expect(
         clippy::disallowed_methods,
         reason = "every MCP call goes out through the one-shot CLI, never a held socket"
     )]
-    let output = std::process::Command::new(exe)
-        .args(["mcp", "--json"])
+    let mut command = std::process::Command::new(exe);
+    command.arg("mcp");
+    if json {
+        command.arg("--json");
+    }
+    let output = command
         .args(args)
         .output()
         .map_err(|error| error.to_string())?;

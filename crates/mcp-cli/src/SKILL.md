@@ -87,6 +87,20 @@ After login, `connect` and session commands attach credentials automatically
 Tokens refresh transparently; a session stuck in `unauthorized` needs a new
 login.
 
+## Prompts and the TUI
+
+`yi mcp @session prompt <name> [key=value | positional]` calls `prompts/get` after
+`prompts/list` on that connection. A missing required argument exits 2 and does
+not call `prompts/get`.
+
+In `yi` and `yi tui` the same client is `/mcp` (`list`, `test`, `reconnect`, `reload`,
+`tools`, `call`, `resources`, `read`, `prompts`, `close`, `login`, `logout`).
+`/mcp test <name>` prints the server, protocol, and up to ten tool names.
+`/mcp tools`, `resources`, `prompts`, `call`, and `read` print names or text.
+`/<server>:<prompt>` fetches the prompt into that turn. `/mcp add`, `remove`,
+`enable` and `disable` edit `~/.yi/mcp.json` from the composer only. There is no
+`yi mcp add`.
+
 ## Output
 
 `--json` prints one MCP-spec-shaped JSON document on stdout; errors go to

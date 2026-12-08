@@ -47,7 +47,10 @@ Commands:
   @session tools-get <name> [--schema <file>] [--schema-mode strict|compatible]
   @session tools-call <name> [key:=value ... | '<json>' | <stdin]
   @session resources-read <uri>  read one resource
-  @session resources-list | prompts-list | ping | close | restart | grep <pattern>
+  @session resources-list | prompts-list | prompt <name> [key=value | positional]
+  @session ping | close | restart | grep <pattern>
+  list                          sessions in ~/.yi/mcp
+  reload                        restart every stored session
   help --skill                  print the agent-facing skill document
 
 Options: --json (MCP-spec JSON on stdout), --max-chars <n> (truncate non-JSON)
@@ -62,9 +65,48 @@ pub trait CallHooks {
     fn after(&self, call: (&str, &str, &Map<String, Value>), outcome: Outcome) -> Outcome;
 }
 
+fn prompt_text(value: &Value) -> (String, Vec<String>) {
+    let mut parts = Vec::new();
+    let mut skipped = Vec::new();
+    let Some(messages) = value.get("messages").and_then(Value::as_array) else {
+        return (String::new(), skipped);
+    };
+    for message in messages {
+        let items: Vec<&Value> = match message.get("content") {
+            Some(Value::Array(items)) => items.iter().collect(),
+            Some(item) => vec![item],
+            None => continue,
+        };
+        for item in items {
+            match item.get("type").and_then(Value::as_str) {
+                Some("text") => {
+                    if let Some(text) = item.get("text").and_then(Value::as_str) {
+                        parts.push(text.to_owned());
+                    }
+                }
+                Some("resource") => match item.pointer("/resource/text").and_then(Value::as_str) {
+                    Some(text) => parts.push(text.to_owned()),
+                    None => skipped.push("resource".to_owned()),
+                },
+                Some(kind) => skipped.push(kind.to_owned()),
+                None => skipped.push("unknown".to_owned()),
+            }
+        }
+    }
+    (parts.join("\n\n"), skipped)
+}
+
 fn fail(message: &str, code: i32) -> i32 {
     eprintln!("error: {message}");
     code
+}
+
+fn show(flags: &Flags, value: &Value, human: String) {
+    if flags.json {
+        output::emit(value, true, flags.max_chars);
+    } else {
+        println!("{human}");
+    }
 }
 
 pub(crate) fn home_dir() -> PathBuf {
@@ -331,6 +373,27 @@ fn do_session_op(
         SessionOp::ResourcesList => run(store, Op::ResourcesList),
         SessionOp::ResourcesRead { uri } => run(store, Op::ResourcesRead { uri }),
         SessionOp::PromptsList => run(store, Op::PromptsList),
+        SessionOp::Prompt { name, tokens } => {
+            return match run(store, Op::PromptsGet { name, tokens }) {
+                Ok(value) => {
+                    if flags.json {
+                        output::emit(&value, true, flags.max_chars);
+                    } else {
+                        let (text, skipped) = prompt_text(&value);
+                        if skipped.is_empty() {
+                            println!("{text}");
+                        } else {
+                            println!("{text}\nskipped: {}", skipped.join(", "));
+                        }
+                    }
+                    0
+                }
+                Err(error) if error.starts_with("missing ") => {
+                    fail(&format!("@{session}: {error}"), 2)
+                }
+                Err(error) => fail(&format!("@{session}: {error}"), 3),
+            };
+        }
         SessionOp::Ping => run(store, Op::Ping),
         SessionOp::Grep { pattern } => {
             return do_grep(store, &[session.to_owned()], &pattern, None, flags);
@@ -339,10 +402,269 @@ fn do_session_op(
     };
     match outcome {
         Ok(value) => {
-            output::emit(&value, flags.json, flags.max_chars);
+            if !flags.json
+                && let Some(text) = speak(session, &value)
+            {
+                println!("{text}");
+            } else {
+                output::emit(&value, flags.json, flags.max_chars);
+            }
             0
         }
         Err(error) => fail(&format!("@{session}: {error}"), 3),
+    }
+}
+
+fn speak(session: &str, value: &Value) -> Option<String> {
+    if let Some(tools) = value.get("tools").and_then(Value::as_array) {
+        return Some(named_lines("tool", tools, "name", ""));
+    }
+    if value.get("resources").is_some() || value.get("resourceTemplates").is_some() {
+        return Some(resource_lines(value));
+    }
+    if let Some(prompts) = value.get("prompts").and_then(Value::as_array) {
+        return Some(prompt_lines(session, prompts));
+    }
+    if value.get("ok").and_then(Value::as_bool) == Some(true)
+        && value.get("protocolVersion").is_some()
+    {
+        let protocol = value
+            .get("protocolVersion")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        return Some(format!("ok · protocol {protocol}"));
+    }
+    if let Some(content) = value.get("content").and_then(Value::as_array) {
+        return Some(content_lines(
+            content,
+            value.get("isError").and_then(Value::as_bool) == Some(true),
+        ));
+    }
+    if let Some(contents) = value.get("contents").and_then(Value::as_array) {
+        return Some(content_lines(contents, false));
+    }
+    None
+}
+
+fn named_lines(kind: &str, rows: &[Value], name: &str, detail: &str) -> String {
+    if rows.is_empty() {
+        return format!("no {kind}s");
+    }
+    let mut lines = vec![count_word(rows.len(), kind)];
+    for row in rows {
+        let label = row.get(name).and_then(Value::as_str).unwrap_or("");
+        if label.is_empty() {
+            continue;
+        }
+        match row.get(detail).and_then(Value::as_str) {
+            Some(detail) if !detail.is_empty() => lines.push(format!("• {label} — {detail}")),
+            _ => lines.push(format!("• {label}")),
+        }
+    }
+    lines.join("\n")
+}
+
+fn count_word(count: usize, kind: &str) -> String {
+    if count == 1 {
+        format!("1 {kind}")
+    } else {
+        format!("{count} {kind}s")
+    }
+}
+
+fn resource_lines(value: &Value) -> String {
+    let resources = value
+        .get("resources")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let mut lines = named_lines("resource", resources, "uri", "description");
+    let templates = value
+        .get("resourceTemplates")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    if !templates.is_empty() {
+        if lines == "no resources" {
+            lines.clear();
+        } else {
+            lines.push('\n');
+        }
+        lines.push_str(&named_lines(
+            "template",
+            &templates,
+            "uriTemplate",
+            "description",
+        ));
+    }
+    lines
+}
+
+fn prompt_lines(session: &str, prompts: &[Value]) -> String {
+    if prompts.is_empty() {
+        return "no prompts".to_owned();
+    }
+    let mut lines = vec![count_word(prompts.len(), "prompt")];
+    for prompt in prompts {
+        let name = prompt.get("name").and_then(Value::as_str).unwrap_or("");
+        if name.is_empty() {
+            continue;
+        }
+        let description = prompt
+            .get("description")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if description.is_empty() {
+            lines.push(format!("• /{session}:{name}"));
+        } else {
+            lines.push(format!("• /{session}:{name} — {description}"));
+        }
+        let arguments = prompt
+            .get("arguments")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        for argument in arguments {
+            let label = argument.get("name").and_then(Value::as_str).unwrap_or("");
+            if label.is_empty() {
+                continue;
+            }
+            let required = argument.get("required").and_then(Value::as_bool) == Some(true);
+            let mark = if required { " *" } else { "" };
+            lines.push(format!("  {label}{mark}"));
+        }
+    }
+    lines.join("\n")
+}
+
+fn content_lines(rows: &[Value], error: bool) -> String {
+    let mut parts = Vec::new();
+    let mut skipped = Vec::new();
+    for item in rows {
+        match item.get("type").and_then(Value::as_str) {
+            Some("text") => match item.get("text").and_then(Value::as_str) {
+                Some(text) => parts.push(text.to_owned()),
+                None => skipped.push("text".to_owned()),
+            },
+            Some(kind) => skipped.push(kind.to_owned()),
+            None => {
+                if let Some(text) = item.get("text").and_then(Value::as_str) {
+                    parts.push(text.to_owned());
+                }
+            }
+        }
+    }
+    let mut text = parts.join("\n\n");
+    if error && !text.is_empty() {
+        text = format!("error: {text}");
+    }
+    if !skipped.is_empty() {
+        let note = format!("skipped: {}", skipped.join(", "));
+        if text.is_empty() {
+            text = note;
+        } else {
+            text = format!("{text}\n{note}");
+        }
+    }
+    if text.is_empty() {
+        "empty result".to_owned()
+    } else {
+        text
+    }
+}
+
+fn state_name(state: &McpSessionState) -> String {
+    match serde_json::to_value(state) {
+        Ok(Value::String(text)) => text,
+        _ => "unknown".to_owned(),
+    }
+}
+
+fn list_sessions(store: &SessionsStore, flags: &Flags) -> i32 {
+    let mut names = store.names();
+    names.sort();
+    if names.is_empty() {
+        if flags.json {
+            println!("[]");
+        } else {
+            println!("no sessions");
+        }
+        return 0;
+    }
+    let rows: Vec<Value> = names
+        .iter()
+        .map(|name| {
+            let state = store
+                .get(name)
+                .map(|record| state_name(&record.state))
+                .unwrap_or_else(|| "unknown".to_owned());
+            json!({"session": format!("@{name}"), "state": state})
+        })
+        .collect();
+    if flags.json {
+        output::emit(&Value::Array(rows), true, flags.max_chars);
+        return 0;
+    }
+    for row in &rows {
+        let session = row.get("session").and_then(Value::as_str).unwrap_or("");
+        let state = row.get("state").and_then(Value::as_str).unwrap_or("");
+        println!("{session} {state}");
+    }
+    0
+}
+
+fn restart_session(
+    store: &mut SessionsStore,
+    session: &str,
+    version: &str,
+) -> Result<Value, String> {
+    let record = store
+        .get(session)
+        .ok_or_else(|| format!("unknown session @{session}"))?;
+    let _ = store.set_state(session, McpSessionState::Connecting);
+    match client::one_shot(&record.spec, Op::Discover, version) {
+        Ok(connected) => {
+            let _ = store.set_state(session, McpSessionState::Live);
+            let _ = store.write_snapshot(session, &snapshot_from(&connected));
+            Ok(json!({"session": format!("@{session}"), "state": "live"}))
+        }
+        Err(error) => {
+            let _ = store.set_state(session, McpSessionState::Expired);
+            Err(format!("@{session}: {error}"))
+        }
+    }
+}
+
+fn reload_sessions(store: &mut SessionsStore, flags: &Flags, version: &str) -> i32 {
+    let mut names = store.names();
+    names.sort();
+    if names.is_empty() {
+        println!("no sessions");
+        return 0;
+    }
+    let mut rows = Vec::new();
+    let mut failed = None;
+    for name in names {
+        match restart_session(store, &name, version) {
+            Ok(value) => rows.push(value),
+            Err(error) => {
+                failed = Some(error);
+                break;
+            }
+        }
+    }
+    if flags.json {
+        output::emit(&Value::Array(rows), true, flags.max_chars);
+    } else {
+        for row in &rows {
+            let session = row.get("session").and_then(Value::as_str).unwrap_or("");
+            let state = row.get("state").and_then(Value::as_str).unwrap_or("");
+            println!("{session} {state}");
+        }
+    }
+    match failed {
+        Some(error) => fail(&error, 3),
+        None => 0,
     }
 }
 
@@ -492,15 +814,15 @@ pub fn run(
                     {
                         return fail(&error, 3);
                     }
-                    output::emit(
+                    show(
+                        &parsed.flags,
                         &json!({
                             "profile": record.name,
                             "server": record.server_url,
                             "issuer": record.issuer,
                             "state": "authorized",
                         }),
-                        parsed.flags.json,
-                        parsed.flags.max_chars,
+                        format!("logged in to {}", record.server_url),
                     );
                     0
                 }
@@ -522,50 +844,48 @@ pub fn run(
                     return fail(&error, 3);
                 }
             }
-            output::emit(
+            show(
+                &parsed.flags,
                 &json!({"profile": profile, "server": server, "state": "logged_out"}),
-                parsed.flags.json,
-                parsed.flags.max_chars,
+                format!("logged out of {server}"),
             );
             0
         }
         Command::Close { session } => {
             match store.set_state(&session, McpSessionState::Disconnected) {
                 Ok(()) => {
-                    output::emit(
+                    show(
+                        &parsed.flags,
                         &json!({"session": format!("@{session}"), "state": "disconnected"}),
-                        parsed.flags.json,
-                        parsed.flags.max_chars,
+                        format!("closed @{session}"),
                     );
                     0
                 }
                 Err(error) => fail(&error, 2),
             }
         }
-        Command::Restart { session } => match store.get(&session) {
-            Some(record) => {
-                let server = record.name.clone();
-                let _ = store.set_state(&session, McpSessionState::Connecting);
-                let spec = record.spec;
-                match client::one_shot(&spec, Op::Discover, version) {
-                    Ok(connected) => {
-                        let _ = store.set_state(&session, McpSessionState::Live);
-                        let _ = store.write_snapshot(&session, &snapshot_from(&connected));
-                        output::emit(
-                            &json!({"session": format!("@{server}"), "state": "live"}),
-                            parsed.flags.json,
-                            parsed.flags.max_chars,
-                        );
-                        0
-                    }
-                    Err(error) => {
-                        let _ = store.set_state(&session, McpSessionState::Expired);
-                        fail(&format!("@{session}: {error}"), 3)
-                    }
-                }
+        Command::Restart { session } => match restart_session(&mut store, &session, version) {
+            Ok(value) => {
+                let session_name = value.get("session").and_then(Value::as_str).unwrap_or("");
+                let state = value.get("state").and_then(Value::as_str).unwrap_or("");
+                show(
+                    &parsed.flags,
+                    &value,
+                    format!("reconnected {session_name} · {state}"),
+                );
+                0
             }
-            None => fail(&format!("unknown session @{session}"), 2),
+            Err(error) => fail(
+                &error,
+                if error.starts_with("unknown session") {
+                    2
+                } else {
+                    3
+                },
+            ),
         },
+        Command::List => list_sessions(&store, &parsed.flags),
+        Command::Reload => reload_sessions(&mut store, &parsed.flags, version),
         Command::Grep {
             pattern,
             max_results,
@@ -576,5 +896,42 @@ pub fn run(
         Command::Session { session, op } => {
             do_session_op(&mut store, &session, op, &parsed.flags, hooks, version)
         }
+    }
+}
+
+#[cfg(test)]
+mod speak_tests {
+    use super::speak;
+    use serde_json::json;
+
+    #[test]
+    fn lists_and_calls_speak_names_and_text() {
+        let tools = speak(
+            "fixture",
+            &json!({"tools": [{"name": "echo", "description": "Repeats."}]}),
+        )
+        .expect("tools");
+        assert_eq!(tools, "1 tool\n• echo");
+        let prompts = speak(
+            "fixture",
+            &json!({"prompts": [{"name": "echo", "description": "Repeats path.", "arguments": [{"name": "path", "required": true}]}]}),
+        )
+        .expect("prompts");
+        assert_eq!(
+            prompts,
+            "1 prompt\n• /fixture:echo — Repeats path.\n  path *"
+        );
+        let called = speak(
+            "fixture",
+            &json!({"content": [{"type": "text", "text": "hi"}], "isError": false}),
+        )
+        .expect("call");
+        assert_eq!(called, "hi");
+        let ping = speak(
+            "fixture",
+            &json!({"ok": true, "protocolVersion": "2025-11-25"}),
+        )
+        .expect("ping");
+        assert_eq!(ping, "ok · protocol 2025-11-25");
     }
 }
