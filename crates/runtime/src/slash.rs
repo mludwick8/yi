@@ -1,5 +1,7 @@
 //! The slash verbs the solo TUI and the ACP worker both route here.
 
+use crate::fetch::McpEdit;
+use crate::subagent::SubagentHost;
 use crate::{AgentSession, PermissionMode};
 
 /// The verbs a host advertises; `/pr` and `/base` still answer, as pointers to `/land`.
@@ -387,12 +389,6 @@ pub fn landing_line(landing: &yi_types::lane::Landing) -> String {
                 0 => String::new(),
                 n => format!(" · main +{n}"),
             };
-            format!("PR {pr} open · {jobs}{behind}")
-        }
-        Landing::Merged { pr } => format!("PR {pr} merged"),
-    }
-}
-
             format!("PR {pr} open · {jobs}{behind}")
         }
         Landing::Merged { pr } => format!("PR {pr} merged"),

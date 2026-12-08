@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 use yi_types::mcp::McpServerSpec;
@@ -50,14 +50,22 @@ fn lookup_entry(path: &Path, name: &str) -> Result<Option<(String, McpServerSpec
     }
 }
 
-fn entries_of(config: &Value) -> Option<&serde_json::Map<String, Value>> {
+pub(crate) fn entries_key(config: &Value) -> &'static str {
+    if config.get("mcpServers").is_none() && config.get("servers").is_some() {
+        "servers"
+    } else {
+        "mcpServers"
+    }
+}
+
+pub(crate) fn entries_of(config: &Value) -> Option<&serde_json::Map<String, Value>> {
     config
         .get("mcpServers")
         .or_else(|| config.get("servers"))
         .and_then(Value::as_object)
 }
 
-fn load_config(path: &Path) -> Result<Value, String> {
+pub(crate) fn load_config(path: &Path) -> Result<Value, String> {
     let text = std::fs::read_to_string(path)
         .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
     serde_json::from_str(&text).map_err(|error| format!("bad JSON in {}: {error}", path.display()))
@@ -264,6 +272,68 @@ pub fn edit_user_config(home: &Path, edit: UserEdit) -> Result<String, String> {
     };
     save_user_config(&path, &document)?;
     Ok(message)
+}
+
+const CONFIG_SOURCES: [&str; 4] = [
+    "~/.yi/mcp.json",
+    ".mcp.json",
+    ".vscode/mcp.json",
+    ".cursor/mcp.json",
+];
+
+pub(crate) fn config_sources(home: &Path) -> impl Iterator<Item = (&'static str, PathBuf)> {
+    CONFIG_SOURCES.into_iter().map(move |source| {
+        let path = source
+            .strip_prefix("~/")
+            .map_or_else(|| Path::new(source).to_path_buf(), |rest| home.join(rest));
+        (source, path)
+    })
+}
+
+pub fn list_servers(home: &Path, store: &crate::sessions::SessionsStore) -> Value {
+    let mut rows = Vec::new();
+    for (source, path) in config_sources(home) {
+        if !path.is_file() {
+            continue;
+        }
+        let Ok(config) = load_config(&path) else {
+            rows.push(serde_json::json!({"source": source, "error": "unreadable config"}));
+            continue;
+        };
+        let Some(entries) = entries_of(&config) else {
+            continue;
+        };
+        for (name, entry) in entries {
+            let transport = if entry.get("url").is_some() {
+                "http"
+            } else {
+                "stdio"
+            };
+            let session = crate::sessions::default_session_name(name);
+            let state = store
+                .get(&session)
+                .and_then(|record| serde_json::to_value(record.state).ok())
+                .unwrap_or(Value::Null);
+            let tools = store.read_snapshot(&session).and_then(|snapshot| {
+                snapshot
+                    .get("tools")
+                    .and_then(Value::as_array)
+                    .map(Vec::len)
+            });
+            rows.push(serde_json::json!({
+                "name": name,
+                "source": source,
+                "path": path.display().to_string(),
+                "transport": transport,
+                "target": entry.get("url").or_else(|| entry.get("command")).cloned().unwrap_or(Value::Null),
+                "enabled": entry.get("disabled").and_then(Value::as_bool) != Some(true),
+                "session": session,
+                "state": state,
+                "tools": tools,
+            }));
+        }
+    }
+    Value::Array(rows)
 }
 
 #[cfg(test)]
