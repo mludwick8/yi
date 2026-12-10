@@ -188,7 +188,12 @@ impl TryFrom<std::collections::BTreeMap<String, CustomProvider>> for Providers {
     type Error = String;
 
     fn try_from(map: std::collections::BTreeMap<String, CustomProvider>) -> Result<Self, String> {
-        if let Some(taken) = map.keys().find(|id| is_builtin_provider(id)) {
+        // Invariant: a custom provider may replace the bundled OpenRelay gateway by id;
+        // every other built-in id stays reserved.
+        if let Some(taken) = map
+            .keys()
+            .find(|id| id.as_str() != "openrelay" && is_builtin_provider(id))
+        {
             return Err(format!(
                 "providers: `{taken}` is a built-in provider id; name the custom one otherwise"
             ));

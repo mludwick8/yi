@@ -31,6 +31,27 @@ pub enum McpServerSpec {
     Http { url: String },
 }
 
+/// One user-approved edit to the MCP server config.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum McpEdit {
+    AddUrl {
+        name: String,
+        url: String,
+    },
+    AddCommand {
+        name: String,
+        command: String,
+        args: Vec<String>,
+    },
+    Remove {
+        name: String,
+    },
+    SetDisabled {
+        name: String,
+        disabled: bool,
+    },
+}
+
 /// One named `@session` record in `~/.yi/mcp/sessions.json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -115,6 +136,34 @@ pub fn valid_name(name: &str) -> bool {
     !name.starts_with(['.', '-'])
         && !name.is_empty()
         && (name.chars()).all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'))
+}
+
+/// Default session name from a server reference: config entry name, else the first DNS label.
+pub fn session_name(server: &str) -> String {
+    let base = server
+        .rsplit_once(':')
+        .map_or(server, |(_, entry)| entry)
+        .trim_end_matches('/');
+    let host = base
+        .trim_start_matches("https://")
+        .trim_start_matches("http://");
+    let candidate = host.split('/').next().unwrap_or(host);
+    let candidate = candidate.split('.').next().unwrap_or(candidate);
+    let cleaned: String = candidate
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+                ch.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    if cleaned.is_empty() {
+        "session".to_owned()
+    } else {
+        cleaned
+    }
 }
 
 /// One config entry from what `yi mcp add` and the walkthrough take: an http(s) address, a

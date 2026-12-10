@@ -14,6 +14,8 @@ use super::{
     record_store_error, store_of, take_ended,
 };
 
+mod mcp;
+
 const TURN_CAP_WORD: &str = "[turns] No more tool calls: answer now from what you have, and name what is missing if it does not decide the question.";
 const LAST_WORD: &str = "[deadline] Time is up: no more tool calls. Write your final answer now from what you have, and say plainly what is unfinished.";
 
@@ -536,6 +538,7 @@ fn release(shared: &Shared, next_owed: impl FnOnce() -> Option<Next>) -> Option<
         }
         Err(_) => None,
     };
+    mcp::clear_tail(shared);
     if next.is_none() {
         shared.idle.notify_waiters();
     }
@@ -913,19 +916,7 @@ fn wire_last_word(config: &mut LoopConfig, shared: &Arc<Shared>) {
 }
 
 fn wire_environment(config: &mut LoopConfig, shared: &Arc<Shared>) {
-    let hook = shared.environment.lock().ok().and_then(|slot| slot.clone());
-    let Some(hook) = hook else {
-        return;
-    };
-    // Incident: one block per prompt froze `files:`, `deadline:` and `todos:` for an hour of
-    // tool calls, so the model read its own files as deleted; the facts are read per request.
-    config.request_tail = Some(Box::new(move || {
-        let _span = yi_types::trace::span("env.block");
-        hook()
-            .map(crate::environment::message)
-            .into_iter()
-            .collect()
-    }));
+    mcp::wire_environment(config, shared);
 }
 
 /// A prompt never joins a schema run or overtakes a queued one; every other entry does.

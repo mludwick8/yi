@@ -31,6 +31,10 @@ pub enum SessionOp {
         uri: String,
     },
     PromptsList,
+    Prompt {
+        name: String,
+        tokens: Vec<String>,
+    },
     Ping,
     Close,
     Restart,
@@ -88,6 +92,8 @@ pub enum Command {
         session: String,
         op: SessionOp,
     },
+    List,
+    Reload,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -205,6 +211,13 @@ fn session_op(words: &[String], options: &[(String, String)]) -> Result<SessionO
                 .clone(),
         }),
         "prompts-list" => Ok(SessionOp::PromptsList),
+        "prompt" => {
+            let name = words.get(1).ok_or("prompt requires a prompt name")?.clone();
+            Ok(SessionOp::Prompt {
+                name,
+                tokens: words[2..].to_vec(),
+            })
+        }
         "ping" => Ok(SessionOp::Ping),
         "close" => Ok(SessionOp::Close),
         "restart" => Ok(SessionOp::Restart),
@@ -302,6 +315,8 @@ pub fn parse(args: &[String]) -> Result<Parsed, String> {
                     Command::Restart { session }
                 }
             }
+            "list" => Command::List,
+            "reload" => Command::Reload,
             "grep" => {
                 let pattern = positional.get(1).ok_or("grep requires a pattern")?.clone();
                 let max_results = option(&options, "-m")

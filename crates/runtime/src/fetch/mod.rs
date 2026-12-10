@@ -30,6 +30,7 @@ pub use read::route_urls;
 pub use transcripts::SessionTranscripts;
 pub(crate) use transcripts::spelling_refused;
 pub use yi_types::fetch::{FETCH_ENTRY_TYPE, FetchRecord};
+pub use yi_types::mcp::McpEdit;
 
 pub const KERNEL_MISSING: &str =
     "an agent-to-kernel reader on this resolver: nothing attached one at composition";
@@ -59,6 +60,16 @@ pub trait McpResourceRead: Send + Sync {
     fn connect_server(&self, config: &Path, entry: &str, session: &str) -> Result<String, String> {
         let _ = (config, entry, session);
         Err("mcp connect is unavailable in this session".to_owned())
+    }
+
+    fn invoke(&self, args: &[String]) -> Result<String, String> {
+        let _ = args;
+        Err("mcp is unavailable in this session".to_owned())
+    }
+
+    fn edit(&self, edit: McpEdit) -> Result<String, String> {
+        let _ = edit;
+        Err("mcp config edits are unavailable in this session".to_owned())
     }
 }
 
@@ -797,6 +808,20 @@ impl Resolver {
 
     pub(super) fn mcp_read(&self) -> Option<&Arc<dyn McpResourceRead>> {
         self.mcp_read.as_ref()
+    }
+
+    pub(crate) fn mcp_invoke(&self, args: &[String]) -> Result<String, String> {
+        match &self.mcp_read {
+            Some(reader) => reader.invoke(args),
+            None => Err("mcp is unavailable in this session".to_owned()),
+        }
+    }
+
+    pub(crate) fn mcp_edit(&self, edit: McpEdit) -> Result<String, String> {
+        match &self.mcp_read {
+            Some(reader) => reader.edit(edit),
+            None => Err("mcp config edits are unavailable in this session".to_owned()),
+        }
     }
 
     pub(super) fn kernel_variables(&self) -> Option<&Arc<dyn KernelVariables>> {

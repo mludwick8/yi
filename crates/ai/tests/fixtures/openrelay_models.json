@@ -1,0 +1,57 @@
+{
+  "data": [
+    {
+      "id": "databricks-kimi-k3-1-pro",
+      "name": "Databricks · Kimi K3.1 Pro",
+      "display_name": "Databricks · Kimi K3.1 Pro",
+      "protocols": ["anthropic", "chat"],
+      "capabilities": {
+        "forced_tool_call": true,
+        "image_input": true,
+        "image_input_protocols": ["anthropic", "chat"],
+        "streaming_text": true,
+        "tool_calling": true,
+        "tool_result_continuation": true
+      },
+      "context_window": 1048576,
+      "max_output_tokens": 1048576,
+      "cost": {"cache_read": 0.2, "input": 2, "output": 10},
+      "reasoning": true,
+      "variants": {
+        "max": {"reasoningEffort": "max"},
+        "none": {"reasoningEffort": "none"}
+      }
+    },
+    {
+      "id": "bedrock-gpt-6-luna",
+      "name": "Bedrock · GPT-6 Luna",
+      "display_name": "Bedrock · GPT-6 Luna",
+      "protocols": ["responses"],
+      "capabilities": {
+        "forced_tool_call": true,
+        "image_input": true,
+        "image_input_protocols": ["responses"],
+        "streaming_text": true,
+        "tool_calling": true,
+        "tool_result_continuation": true
+      },
+      "context_window": 1050000,
+      "max_output_tokens": 128000,
+      "cost": {"cache_read": 0, "cache_write": 0.25, "input": 0.2, "output": 1.2},
+      "reasoning": true
+    },
+    {
+      "id": "claude-haiku-4-5",
+      "name": "Claude Haiku 4.5",
+      "protocols": ["anthropic"],
+      "context_window": 200000,
+      "max_output_tokens": 8192,
+      "cost": {"input": 1, "output": 5},
+      "reasoning": true,
+      "variants": {
+        "high": {"thinking": {"type": "enabled", "budgetTokens": 16000}},
+        "max": {"thinking": {"type": "enabled", "budgetTokens": 32000}}
+      }
+    }
+  ]
+}

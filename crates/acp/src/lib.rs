@@ -711,6 +711,12 @@ impl AcpState {
                 let asked: AcpSlashParams = method::parse(params);
                 let line = asked.line.trim();
                 let (command, args) = yi_runtime::slash::split(line);
+                let host = self
+                    .session(params)
+                    .map(|(handle, _)| Arc::clone(&handle.host))?;
+                if let Some(reply) = yi_runtime::slash::mcp_line(&session, &host, command, args) {
+                    return Ok(json!({"text": reply}));
+                }
                 let before = (session.model().id, session.effort());
                 let reply = match command {
                     "sessions" => self.sessions_text()?,

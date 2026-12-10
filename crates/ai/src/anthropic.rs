@@ -881,7 +881,10 @@ fn run_request(
             .iter()
             .map(|(name, value)| (name.as_str(), value.clone()))
             .collect()
-    } else if oauth || crate::compat::compat_bool(model, "bearerAuth", false) {
+    } else if oauth
+        || model.provider == "openrelay"
+        || crate::compat::compat_bool(model, "bearerAuth", false)
+    {
         vec![
             ("authorization", format!("Bearer {api_key}")),
             ("anthropic-version", ANTHROPIC_VERSION.to_owned()),

@@ -47,15 +47,57 @@ Commands:
   @session tools-get <name> [--schema <file>] [--schema-mode strict|compatible]
   @session tools-call <name> [key:=value ... | '<json>' | <stdin]
   @session resources-read <uri>  read one resource
-  @session resources-list | prompts-list | ping | close | restart | grep <pattern>
+  @session resources-list | prompts-list | prompt <name> [key=value | positional]
+  @session ping | close | restart | grep <pattern>
+  list                          sessions in ~/.yi/mcp
+  reload                        restart every stored session
   help --skill                  print the agent-facing skill document
 
 Options: --json (MCP-spec JSON on stdout), --max-chars <n> (truncate non-JSON)
 Exit codes: 0 ok, 1 grep-no-match, 2 usage, 3 server failure";
 
+fn prompt_text(value: &Value) -> (String, Vec<String>) {
+    let mut parts = Vec::new();
+    let mut skipped = Vec::new();
+    let Some(messages) = value.get("messages").and_then(Value::as_array) else {
+        return (String::new(), skipped);
+    };
+    for message in messages {
+        let items: Vec<&Value> = match message.get("content") {
+            Some(Value::Array(items)) => items.iter().collect(),
+            Some(item) => vec![item],
+            None => continue,
+        };
+        for item in items {
+            match item.get("type").and_then(Value::as_str) {
+                Some("text") => {
+                    if let Some(text) = item.get("text").and_then(Value::as_str) {
+                        parts.push(text.to_owned());
+                    }
+                }
+                Some("resource") => match item.pointer("/resource/text").and_then(Value::as_str) {
+                    Some(text) => parts.push(text.to_owned()),
+                    None => skipped.push("resource".to_owned()),
+                },
+                Some(kind) => skipped.push(kind.to_owned()),
+                None => skipped.push("unknown".to_owned()),
+            }
+        }
+    }
+    (parts.join("\n\n"), skipped)
+}
+
 fn fail(message: &str, code: i32) -> i32 {
     eprintln!("error: {message}");
     code
+}
+
+fn show(flags: &Flags, value: &Value, human: String) {
+    if flags.json {
+        output::emit(value, true, flags.max_chars);
+    } else {
+        println!("{human}");
+    }
 }
 
 pub(crate) fn home_dir() -> PathBuf {
@@ -304,6 +346,27 @@ fn do_session_op(
         SessionOp::ResourcesList => run(store, Op::ResourcesList),
         SessionOp::ResourcesRead { uri } => run(store, Op::ResourcesRead { uri }),
         SessionOp::PromptsList => run(store, Op::PromptsList),
+        SessionOp::Prompt { name, tokens } => {
+            return match run(store, Op::PromptsGet { name, tokens }) {
+                Ok(value) => {
+                    if flags.json {
+                        output::emit(&value, true, flags.max_chars);
+                    } else {
+                        let (text, skipped) = prompt_text(&value);
+                        if skipped.is_empty() {
+                            println!("{text}");
+                        } else {
+                            println!("{text}\nskipped: {}", skipped.join(", "));
+                        }
+                    }
+                    0
+                }
+                Err(error) if error.starts_with("missing ") => {
+                    fail(&format!("@{session}: {error}"), 2)
+                }
+                Err(error) => fail(&format!("@{session}: {error}"), 3),
+            };
+        }
         SessionOp::Ping => run(store, Op::Ping),
         SessionOp::Grep { pattern } => {
             return do_grep(store, &[session.to_owned()], &pattern, None, flags);
@@ -316,6 +379,101 @@ fn do_session_op(
             0
         }
         Err(error) => fail(&format!("@{session}: {error}"), 3),
+    }
+}
+
+fn state_name(state: &McpSessionState) -> String {
+    match serde_json::to_value(state) {
+        Ok(Value::String(text)) => text,
+        _ => "unknown".to_owned(),
+    }
+}
+
+fn list_sessions(store: &SessionsStore, flags: &Flags) -> i32 {
+    let mut names = store.names();
+    names.sort();
+    if names.is_empty() {
+        if flags.json {
+            println!("[]");
+        } else {
+            println!("no sessions");
+        }
+        return 0;
+    }
+    let rows: Vec<Value> = names
+        .iter()
+        .map(|name| {
+            let state = store
+                .get(name)
+                .map(|record| state_name(&record.state))
+                .unwrap_or_else(|| "unknown".to_owned());
+            json!({"session": format!("@{name}"), "state": state})
+        })
+        .collect();
+    if flags.json {
+        output::emit(&Value::Array(rows), true, flags.max_chars);
+        return 0;
+    }
+    for row in &rows {
+        let session = row.get("session").and_then(Value::as_str).unwrap_or("");
+        let state = row.get("state").and_then(Value::as_str).unwrap_or("");
+        println!("{session} {state}");
+    }
+    0
+}
+
+fn restart_session(
+    store: &mut SessionsStore,
+    session: &str,
+    version: &str,
+) -> Result<Value, String> {
+    let record = store
+        .get(session)
+        .ok_or_else(|| format!("unknown session @{session}"))?;
+    let _ = store.set_state(session, McpSessionState::Connecting);
+    match client::one_shot(&record.spec, Op::Discover, version) {
+        Ok(connected) => {
+            let _ = store.set_state(session, McpSessionState::Live);
+            let _ = store.write_snapshot(session, &snapshot_from(&connected));
+            Ok(json!({"session": format!("@{session}"), "state": "live"}))
+        }
+        Err(error) => {
+            let _ = store.set_state(session, McpSessionState::Expired);
+            Err(format!("@{session}: {error}"))
+        }
+    }
+}
+
+fn reload_sessions(store: &mut SessionsStore, flags: &Flags, version: &str) -> i32 {
+    let mut names = store.names();
+    names.sort();
+    if names.is_empty() {
+        println!("no sessions");
+        return 0;
+    }
+    let mut rows = Vec::new();
+    let mut failed = None;
+    for name in names {
+        match restart_session(store, &name, version) {
+            Ok(value) => rows.push(value),
+            Err(error) => {
+                failed = Some(error);
+                break;
+            }
+        }
+    }
+    if flags.json {
+        output::emit(&Value::Array(rows), true, flags.max_chars);
+    } else {
+        for row in &rows {
+            let session = row.get("session").and_then(Value::as_str).unwrap_or("");
+            let state = row.get("state").and_then(Value::as_str).unwrap_or("");
+            println!("{session} {state}");
+        }
+    }
+    match failed {
+        Some(error) => fail(&error, 3),
+        None => 0,
     }
 }
 
@@ -368,15 +526,15 @@ fn do_login(server: &str, options: &oauth::LoginOptions, flags: &Flags) -> i32 {
             {
                 return fail(&error, 3);
             }
-            output::emit(
+            show(
+                flags,
                 &json!({
                     "profile": record.name,
                     "server": record.server_url,
                     "issuer": record.issuer,
                     "state": "authorized",
                 }),
-                flags.json,
-                flags.max_chars,
+                format!("logged in to {}", record.server_url),
             );
             0
         }
@@ -385,26 +543,25 @@ fn do_login(server: &str, options: &oauth::LoginOptions, flags: &Flags) -> i32 {
 }
 
 fn do_restart(store: &mut SessionsStore, session: &str, flags: &Flags, version: &str) -> i32 {
-    let Some(record) = store.get(session) else {
-        return fail(&format!("unknown session @{session}"), 2);
-    };
-    let server = record.name.clone();
-    let _ = store.set_state(session, McpSessionState::Connecting);
-    match client::one_shot(&record.spec, Op::Discover, version) {
-        Ok(connected) => {
-            let _ = store.set_state(session, McpSessionState::Live);
-            let _ = store.write_snapshot(session, &snapshot_from(&connected));
-            output::emit(
-                &json!({"session": format!("@{server}"), "state": "live"}),
-                flags.json,
-                flags.max_chars,
+    match restart_session(store, session, version) {
+        Ok(value) => {
+            let session_name = value.get("session").and_then(Value::as_str).unwrap_or("");
+            let state = value.get("state").and_then(Value::as_str).unwrap_or("");
+            show(
+                flags,
+                &value,
+                format!("reconnected {session_name} · {state}"),
             );
             0
         }
-        Err(error) => {
-            let _ = store.set_state(session, McpSessionState::Expired);
-            fail(&format!("@{session}: {error}"), 3)
-        }
+        Err(error) => fail(
+            &error,
+            if error.starts_with("unknown session") {
+                2
+            } else {
+                3
+            },
+        ),
     }
 }
 
@@ -502,20 +659,20 @@ pub fn run(raw_args: &[String], configured_token_store: Option<&str>, version: &
                     return fail(&error, 3);
                 }
             }
-            output::emit(
+            show(
+                &parsed.flags,
                 &json!({"profile": profile, "server": server, "state": "logged_out"}),
-                parsed.flags.json,
-                parsed.flags.max_chars,
+                format!("logged out of {server}"),
             );
             0
         }
         Command::Close { session } => {
             match store.set_state(&session, McpSessionState::Disconnected) {
                 Ok(()) => {
-                    output::emit(
+                    show(
+                        &parsed.flags,
                         &json!({"session": format!("@{session}"), "state": "disconnected"}),
-                        parsed.flags.json,
-                        parsed.flags.max_chars,
+                        format!("closed @{session}"),
                     );
                     0
                 }
@@ -523,6 +680,8 @@ pub fn run(raw_args: &[String], configured_token_store: Option<&str>, version: &
             }
         }
         Command::Restart { session } => do_restart(&mut store, &session, &parsed.flags, version),
+        Command::List => list_sessions(&store, &parsed.flags),
+        Command::Reload => reload_sessions(&mut store, &parsed.flags, version),
         Command::Grep {
             pattern,
             max_results,

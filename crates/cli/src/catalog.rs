@@ -20,7 +20,8 @@ pub(crate) fn clock() -> std::time::SystemTime {
 fn walled(provider: &str) -> Option<String> {
     let wall = yi_runtime::Wall::default();
     let workspace = std::env::current_dir().unwrap_or_default();
-    [yi_runtime::MODELS_DEV.to_owned()]
+    let models_dev = (provider != "openrelay").then(|| yi_runtime::MODELS_DEV.to_owned());
+    models_dev
         .into_iter()
         .chain(yi_runtime::catalog_list_url(provider))
         .filter_map(|target| target.parse::<yi_types::url::Url>().ok())

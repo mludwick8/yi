@@ -7,7 +7,34 @@ use crate::SessionError;
 
 impl AgentSession {
     pub fn prompt(&self, text: &str) -> Result<(), SessionError> {
+        if self.status() == Status::Running {
+            return Err(SessionError::Busy);
+        }
+        self.clear_mcp_tail();
         self.prompt_message(task(text))
+    }
+
+    pub fn prompt_mcp(&self, slash: &str, source: &str, body: &str) -> Result<(), SessionError> {
+        if self.status() != Status::Idle {
+            return Err(SessionError::Busy);
+        }
+        let fenced = crate::ext::fence(source, "untrusted", &crate::ext::sanitize(body), None);
+        if let Ok(mut tail) = self.shared.mcp_tail.lock() {
+            *tail = Some(fenced);
+        }
+        match self.prompt_message(task(slash)) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                self.clear_mcp_tail();
+                Err(error)
+            }
+        }
+    }
+
+    fn clear_mcp_tail(&self) {
+        if let Ok(mut tail) = self.shared.mcp_tail.lock() {
+            *tail = None;
+        }
     }
 
     pub fn prompt_message(&self, prompt: AgentMessage) -> Result<(), SessionError> {

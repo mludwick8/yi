@@ -411,6 +411,11 @@ MCP CLI | `mcp_cli::disabled_config_hides_the_subcommand`
 MCP CLI | `mcp_cli::sessions_persist_states_and_survive_close_restart`
 MCP CLI | `mcp_cli::connect_prints_no_schema_and_names_the_call_that_lists_the_tools`
 MCP CLI | `mcp_cli::a_bad_flag_prints_one_line_and_the_named_help_call_prints_the_help`
+MCP CLI | `mcp_cli::connect_list_call_grep_flow_matches_the_mcpc_examples`
+MCP CLI | `mcp_cli::add_is_not_a_cli_verb`
+MCP CLI | `tui_drive::mcp_help_is_a_local_notice`
+MCP CLI | `acp_protocol::slash_verbs_run_on_the_worker_and_unknown_ones_are_refused`
+MCP CLI | `cards::an_mcp_card_keeps_the_rail_and_drops_the_flag`
 docs conversion (anydoc) | `documents::a_docx_reads_as_markdown_through_the_read_window`
 docs conversion (anydoc) | `prompt_drift::read_names_exactly_the_formats_the_installed_wheel_converts` (T0)
 extension system + yard + native voice/method | `prompt_drift::a_resume_under_another_mode_tells_the_model_the_new_mode`
@@ -900,3 +905,4 @@ daemon (ACP-router supervisor + worker/root) | `serve_signals::a_second_sigterm_
 daemon (ACP-router supervisor + worker/root) | `acp_protocol::a_sigterm_settles_a_worker_with_an_ask_open`
 daemon (ACP-router supervisor + worker/root) | `serve_signals::a_second_sigint_stops_a_settling_daemon_at_once` (T2)
 daemon (ACP-router supervisor + worker/root) | `acp_protocol::a_sigint_settles_a_worker_with_an_ask_open`
+OpenRelay model catalog | `refresh::openrelay_tests::tests::openrelay_refresh_maps_protocols_and_metadata_and_replaces_cache`

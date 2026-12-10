@@ -395,6 +395,9 @@ pub fn landing_line(landing: &yi_types::lane::Landing) -> String {
     }
 }
 
+mod mcp;
+pub use mcp::{MCP_VERBS, mcp_config_entries, mcp_line, mcp_verb_takes_name};
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;

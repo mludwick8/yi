@@ -3,6 +3,12 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 use yi_types::mcp::McpServerSpec;
 
+pub use yi_types::mcp::McpEdit as UserEdit;
+
+fn disabled(entry: &Value) -> bool {
+    entry.get("disabled").and_then(Value::as_bool) == Some(true)
+}
+
 fn spec_from_entry(entry: &Value) -> Result<McpServerSpec, String> {
     if let Some(url) = entry.get("url").and_then(Value::as_str) {
         return Ok(McpServerSpec::Http {
@@ -35,6 +41,26 @@ fn spec_from_entry(entry: &Value) -> Result<McpServerSpec, String> {
     })
 }
 
+const DISABLED: &str = "is disabled; run: yi mcp enable";
+
+fn live_spec(path: &Path, name: &str, entry: &Value) -> Result<McpServerSpec, String> {
+    if disabled(entry) {
+        return Err(format!("{name} in {} {DISABLED} {name}", path.display()));
+    }
+    spec_from_entry(entry)
+}
+
+fn lookup_entry(path: &Path, name: &str) -> Result<Option<(String, McpServerSpec)>, String> {
+    if !path.is_file() {
+        return Ok(None);
+    }
+    match from_file(path, Some(name)) {
+        Ok(found) => Ok(Some(found)),
+        Err(error) if error.contains(DISABLED) => Err(error),
+        Err(_) => Ok(None),
+    }
+}
+
 pub(crate) fn entries_key(config: &Value) -> &'static str {
     if config.get("mcpServers").is_none() && config.get("servers").is_some() {
         "servers"
@@ -54,15 +80,6 @@ pub(crate) fn load_config(path: &Path) -> Result<Value, String> {
     let text = std::fs::read_to_string(path)
         .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
     serde_json::from_str(&text).map_err(|error| format!("bad JSON in {}: {error}", path.display()))
-}
-
-const DISABLED: &str = "is disabled; run: yi mcp enable";
-
-fn live_spec(path: &Path, name: &str, entry: &Value) -> Result<McpServerSpec, String> {
-    if entry.get("disabled").and_then(Value::as_bool) == Some(true) {
-        return Err(format!("{name} in {} {DISABLED} {name}", path.display()));
-    }
-    spec_from_entry(entry)
 }
 
 fn from_file(path: &Path, entry: Option<&str>) -> Result<(String, McpServerSpec), String> {
@@ -123,20 +140,125 @@ pub fn resolve_server(server: &str, home: &Path) -> Result<(String, McpServerSpe
     if Path::new(server).is_file() {
         return from_file(Path::new(server), None);
     }
-    for (_, path) in config_sources(home) {
-        if !path.is_file() {
-            continue;
-        }
-        match from_file(&path, Some(server)) {
-            Ok(found) => return Ok(found),
-            Err(why) if why.contains(DISABLED) => return Err(why),
-            Err(_) => {}
+    let default_config = home.join(".yi").join("mcp.json");
+    if let Some(found) = lookup_entry(&default_config, server)? {
+        return Ok(found);
+    }
+    for candidate in [".mcp.json", ".vscode/mcp.json", ".cursor/mcp.json"] {
+        if let Some(found) = lookup_entry(Path::new(candidate), server)? {
+            return Ok(found);
         }
     }
     Err(format!(
-        "cannot resolve server {server}: not a URL, config path, or entry in {}",
-        CONFIG_SOURCES.join(" / ")
+        "cannot resolve server {server}: not a URL, config path, or entry in ~/.yi/mcp.json / .mcp.json / .vscode/mcp.json / .cursor/mcp.json"
     ))
+}
+
+fn entry_name_ok(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || "-_.".contains(ch))
+}
+
+fn user_config_path(home: &Path) -> std::path::PathBuf {
+    home.join(".yi").join("mcp.json")
+}
+
+fn servers_mut(document: &mut Value) -> Result<&mut serde_json::Map<String, Value>, String> {
+    if !document.is_object() {
+        *document = serde_json::json!({});
+    }
+    let object = document
+        .as_object_mut()
+        .ok_or_else(|| "mcp.json is not an object".to_owned())?;
+    if !object.contains_key("mcpServers") {
+        object.insert("mcpServers".to_owned(), serde_json::json!({}));
+    }
+    object
+        .get_mut("mcpServers")
+        .and_then(Value::as_object_mut)
+        .ok_or_else(|| "mcp.json mcpServers is not an object".to_owned())
+}
+
+fn save_user_config(path: &Path, document: &Value) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    }
+    let text = serde_json::to_string_pretty(document).map_err(|error| error.to_string())?;
+    let temporary = path.with_extension("json.tmp");
+    std::fs::write(&temporary, format!("{text}\n")).map_err(|error| error.to_string())?;
+    std::fs::rename(&temporary, path).map_err(|error| error.to_string())
+}
+
+/// Invariant: only the trusted host calls this; a cell reaches MCP through the read-only
+/// resolver paths, never this write.
+pub fn edit_user_config(home: &Path, edit: UserEdit) -> Result<String, String> {
+    let path = user_config_path(home);
+    let mut document = if path.is_file() {
+        load_config(&path)?
+    } else {
+        serde_json::json!({"mcpServers": {}})
+    };
+    let message = {
+        let servers = servers_mut(&mut document)?;
+        match edit {
+            UserEdit::AddUrl { name, url } => {
+                if !entry_name_ok(&name) {
+                    return Err(format!("bad server name {name}"));
+                }
+                if !(url.starts_with("https://") || url.starts_with("http://")) {
+                    return Err("url must start with http:// or https://".to_owned());
+                }
+                if servers.contains_key(&name) {
+                    return Err(format!("{name} already exists"));
+                }
+                servers.insert(name.clone(), serde_json::json!({"url": url}));
+                format!("added {name}")
+            }
+            UserEdit::AddCommand {
+                name,
+                command,
+                args,
+            } => {
+                if !entry_name_ok(&name) {
+                    return Err(format!("bad server name {name}"));
+                }
+                if command.is_empty() || command.contains('\0') {
+                    return Err("command is empty".to_owned());
+                }
+                if servers.contains_key(&name) {
+                    return Err(format!("{name} already exists"));
+                }
+                servers.insert(
+                    name.clone(),
+                    serde_json::json!({"command": command, "args": args}),
+                );
+                format!("added {name}")
+            }
+            UserEdit::Remove { name } => {
+                if servers.remove(&name).is_none() {
+                    return Err(format!("no entry {name}"));
+                }
+                format!("removed {name}")
+            }
+            UserEdit::SetDisabled { name, disabled } => {
+                let entry = servers
+                    .get_mut(&name)
+                    .and_then(Value::as_object_mut)
+                    .ok_or_else(|| format!("no entry {name}"))?;
+                if disabled {
+                    entry.insert("disabled".to_owned(), Value::Bool(true));
+                    format!("disabled {name}")
+                } else {
+                    entry.remove("disabled");
+                    format!("enabled {name}")
+                }
+            }
+        }
+    };
+    save_user_config(&path, &document)?;
+    Ok(message)
 }
 
 const CONFIG_SOURCES: [&str; 4] = [
@@ -154,6 +276,7 @@ pub(crate) fn config_sources(home: &Path) -> impl Iterator<Item = (&'static str,
         (source, path)
     })
 }
+
 pub fn list_servers(home: &Path, store: &crate::sessions::SessionsStore) -> Value {
     let mut rows = Vec::new();
     for (source, path) in config_sources(home) {
@@ -202,42 +325,42 @@ pub fn list_servers(home: &Path, store: &crate::sessions::SessionsStore) -> Valu
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{UserEdit, edit_user_config, resolve_server};
 
     #[test]
-    fn a_disabled_entry_is_refused_by_name_and_names_the_enable_command() -> Result<(), String> {
-        let dir = std::env::temp_dir().join(format!("yi-mcp-cfg-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        let path = dir.join("mcp.json");
-        std::fs::write(
-            &path,
-            r#"{"mcpServers":{"off":{"command":"x","disabled":true},"on":{"command":"y"}}}"#,
+    fn disable_makes_the_loader_skip_the_entry() {
+        let root = std::env::temp_dir().join(format!("yi-mcp-edit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join(".yi")).expect("dir");
+        edit_user_config(
+            &root,
+            UserEdit::AddCommand {
+                name: "fixture".to_owned(),
+                command: "python3".to_owned(),
+                args: Vec::new(),
+            },
         )
-        .map_err(|e| e.to_string())?;
-        let refused = from_file(&path, Some("off"));
-        assert!(
-            refused
-                .is_err_and(|why| why.contains("is disabled") && why.contains("yi mcp enable off"))
-        );
-        assert!(from_file(&path, Some("on")).is_ok());
-        Ok(())
-    }
-
-    #[test]
-    fn a_bare_name_that_is_disabled_says_so_instead_of_not_found() -> Result<(), String> {
-        let home = std::env::temp_dir().join(format!("yi-mcp-home-{}", std::process::id()));
-        std::fs::create_dir_all(home.join(".yi")).map_err(|e| e.to_string())?;
-        std::fs::write(
-            home.join(".yi/mcp.json"),
-            r#"{"mcpServers":{"off":{"command":"x","disabled":true}}}"#,
+        .expect("add");
+        assert!(resolve_server("fixture", &root).is_ok());
+        edit_user_config(
+            &root,
+            UserEdit::SetDisabled {
+                name: "fixture".to_owned(),
+                disabled: true,
+            },
         )
-        .map_err(|e| e.to_string())?;
-        let refused = resolve_server("off", &home);
-        assert!(
-            refused
-                .is_err_and(|why| why.contains("is disabled") && !why.contains("cannot resolve"))
-        );
-
-        Ok(())
+        .expect("disable");
+        let error = resolve_server("fixture", &root).expect_err("skipped");
+        assert!(error.contains("disabled"), "{error}");
+        edit_user_config(
+            &root,
+            UserEdit::SetDisabled {
+                name: "fixture".to_owned(),
+                disabled: false,
+            },
+        )
+        .expect("enable");
+        assert!(resolve_server("fixture", &root).is_ok());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

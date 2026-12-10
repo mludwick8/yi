@@ -1,12 +1,12 @@
-//! The fetched catalog: models.dev metadata, narrowed to the ids a provider's own list says a
-//! key can reach, written per provider beside the bundled floor.
+//! Fetched catalogs: models.dev metadata narrowed to provider-owned ids, plus account inventories,
+//! written per provider beside the bundled floor.
 
 use std::collections::HashSet;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 use serde_json::{Map, Value, json};
-use yi_types::model::Model;
+use yi_types::model::{Model, ModelCost};
 
 use crate::catalog::{Catalog, SCHEMA};
 use crate::request::{DEFAULT_READ_TIMEOUT, ProxyConfig, get_json, post_json};
@@ -14,6 +14,252 @@ use crate::request::{DEFAULT_READ_TIMEOUT, ProxyConfig, get_json, post_json};
 pub const MODELS_DEV: &str = "https://models.dev/api.json";
 pub const CAP_BYTES: usize = 16 * 1024 * 1024;
 pub const DEFAULT_REFRESH_HOURS: u64 = 24;
+const OPENRELAY_MODELS_URL: &str = "http://127.0.0.1:31337/models";
+const OPENRELAY_CHAT_URL: &str = "http://127.0.0.1:31337/v1";
+const OPENRELAY_ANTHROPIC_URL: &str = "http://127.0.0.1:31337/anthropic";
+
+fn openrelay_field<'a>(entry: &'a Map<String, Value>, key: &str) -> Option<&'a Value> {
+    entry
+        .get(key)
+        .or_else(|| entry.get("metadata").and_then(|metadata| metadata.get(key)))
+}
+
+fn openrelay_cost_component(
+    cost: &Map<String, Value>,
+    camel: &str,
+    snake: &str,
+    required: bool,
+) -> Result<Value, String> {
+    match cost.get(camel).or_else(|| cost.get(snake)) {
+        Some(value)
+            if value
+                .as_number()
+                .and_then(serde_json::Number::as_f64)
+                .is_some_and(|price| price.is_finite() && price >= 0.0) =>
+        {
+            Ok(value.clone())
+        }
+        None if !required => Ok(json!(0)),
+        _ => Err("openrelay: invalid cost metadata".to_owned()),
+    }
+}
+
+fn openrelay_supports_image(entry: &Map<String, Value>, protocol: &str) -> bool {
+    let capabilities = openrelay_field(entry, "capabilities").and_then(Value::as_object);
+    openrelay_field(entry, "image_input_protocols")
+        .or_else(|| capabilities.and_then(|capabilities| capabilities.get("image_input_protocols")))
+        .and_then(Value::as_array)
+        .is_some_and(|protocols| {
+            protocols
+                .iter()
+                .any(|value| value.as_str() == Some(protocol))
+        })
+}
+
+fn openrelay_thinking_level_map(
+    entry: &Map<String, Value>,
+    reasoning: bool,
+) -> Result<(bool, Option<Value>), String> {
+    let Some(variants) = entry.get("variants") else {
+        return Ok((reasoning, None));
+    };
+    let variants = variants
+        .as_object()
+        .ok_or("openrelay: invalid reasoning variants")?;
+    let mut levels = Map::new();
+    let mut has_reasoning_effort = false;
+    let mut uses_budget_thinking = false;
+    for (name, variant) in variants {
+        let variant = variant
+            .as_object()
+            .ok_or("openrelay: invalid reasoning variant")?;
+        uses_budget_thinking |= variant
+            .get("thinking")
+            .and_then(Value::as_object)
+            .and_then(|thinking| thinking.get("type"))
+            .and_then(Value::as_str)
+            == Some("enabled");
+        if let Some(effort) = variant.get("reasoningEffort") {
+            let effort = effort
+                .as_str()
+                .filter(|effort| !effort.trim().is_empty())
+                .ok_or("openrelay: invalid reasoning effort")?;
+            has_reasoning_effort = true;
+            levels.insert(name.clone(), Value::String(effort.to_owned()));
+        }
+    }
+    let reasoning = (has_reasoning_effort || !uses_budget_thinking) && reasoning;
+    if reasoning {
+        let off = levels
+            .get("none")
+            .filter(|effort| effort.as_str() == Some("none"))
+            .cloned()
+            .unwrap_or(Value::Null);
+        levels.insert("off".to_owned(), off);
+        Ok((reasoning, Some(Value::Object(levels))))
+    } else {
+        Ok((reasoning, None))
+    }
+}
+
+fn openrelay_catalog(list: &Value) -> Result<(Value, usize), String> {
+    let rows = list
+        .get("data")
+        .and_then(Value::as_array)
+        .ok_or("openrelay: /models has no data list")?;
+    if rows.is_empty() {
+        return Err("openrelay: /models listed no models".to_owned());
+    }
+    if rows.len() > 256 {
+        return Err("openrelay: /models exceeds the 256-model catalog bound".to_owned());
+    }
+    let mut by_api = Map::new();
+    let mut loaded = 0usize;
+    for row in rows {
+        let entry = row
+            .as_object()
+            .ok_or("openrelay: /models contains a non-object model")?;
+        let id = entry
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|id| {
+                !id.is_empty()
+                    && !id.contains('/')
+                    && !id.chars().any(char::is_whitespace)
+                    && !id.chars().any(char::is_control)
+            })
+            .ok_or("openrelay: /models contains an invalid model id")?;
+        let protocols = entry
+            .get("protocols")
+            .and_then(Value::as_array)
+            .ok_or("openrelay: /models model has no protocols list")?;
+        if protocols.iter().any(|protocol| !protocol.is_string()) {
+            return Err("openrelay: /models model has an invalid protocol".to_owned());
+        }
+        if !protocols
+            .iter()
+            .filter_map(Value::as_str)
+            .any(|protocol| matches!(protocol, "chat" | "responses" | "anthropic"))
+        {
+            continue;
+        }
+        let limits = openrelay_field(entry, "limit")
+            .or_else(|| openrelay_field(entry, "limits"))
+            .and_then(Value::as_object);
+        let context_window = limits
+            .and_then(|limit| limit.get("context"))
+            .or_else(|| openrelay_field(entry, "contextWindow"))
+            .or_else(|| openrelay_field(entry, "context_window"))
+            .or_else(|| openrelay_field(entry, "context"))
+            .and_then(Value::as_u64)
+            .filter(|limit| *limit > 0)
+            .ok_or("openrelay: /models model has no positive context limit")?;
+        let max_tokens = openrelay_field(entry, "max_output_tokens")
+            .and_then(Value::as_u64)
+            .filter(|limit| *limit > 0)
+            .ok_or("openrelay: /models model has no positive output limit")?;
+        let cost = openrelay_field(entry, "cost")
+            .and_then(Value::as_object)
+            .ok_or("openrelay: /models model has no cost metadata")?;
+        let cost_value = json!({
+            "input": openrelay_cost_component(cost, "input", "input", true)?,
+            "output": openrelay_cost_component(cost, "output", "output", true)?,
+            "cacheRead": openrelay_cost_component(cost, "cacheRead", "cache_read", false)?,
+            "cacheWrite": openrelay_cost_component(cost, "cacheWrite", "cache_write", false)?,
+        });
+        let cost: ModelCost = serde_json::from_value(cost_value)
+            .map_err(|_| "openrelay: invalid cost metadata".to_owned())?;
+        let name = ["displayName", "display_name", "name"]
+            .into_iter()
+            .find_map(|key| {
+                openrelay_field(entry, key)
+                    .and_then(Value::as_str)
+                    .filter(|name| !name.trim().is_empty())
+            })
+            .unwrap_or(id)
+            .to_owned();
+        let reasoning = openrelay_field(entry, "reasoning")
+            .and_then(Value::as_bool)
+            .or_else(|| {
+                openrelay_field(entry, "capabilities")
+                    .and_then(|capabilities| capabilities.get("reasoning"))
+                    .and_then(Value::as_bool)
+            })
+            .unwrap_or(false);
+        let (reasoning, thinking_level_map) = openrelay_thinking_level_map(entry, reasoning)?;
+        for protocol in protocols.iter().filter_map(Value::as_str) {
+            let (api, base_url) = match protocol {
+                "chat" => ("openai-completions", OPENRELAY_CHAT_URL),
+                "responses" => ("openai-responses", OPENRELAY_CHAT_URL),
+                "anthropic" => ("anthropic-messages", OPENRELAY_ANTHROPIC_URL),
+                _ => continue,
+            };
+            let input = if openrelay_supports_image(entry, protocol) {
+                vec!["text".to_owned(), "image".to_owned()]
+            } else {
+                vec!["text".to_owned()]
+            };
+            let model = Model {
+                id: id.to_owned(),
+                name: name.clone(),
+                api: api.to_owned(),
+                provider: "openrelay".to_owned(),
+                base_url: base_url.to_owned(),
+                reasoning,
+                input,
+                cost: cost.clone(),
+                context_window,
+                max_tokens,
+                compat: None,
+                thinking_level_map: thinking_level_map.clone(),
+                headers: None,
+                read_timeout_secs: None,
+            };
+            let group = by_api
+                .entry(api.to_owned())
+                .or_insert_with(|| Value::Object(Map::new()));
+            let Some(group) = group.as_object_mut() else {
+                return Err("openrelay: invalid native API bucket".to_owned());
+            };
+            if group.contains_key(id) {
+                return Err("openrelay: duplicate model protocol mapping".to_owned());
+            }
+            group.insert(
+                id.to_owned(),
+                serde_json::to_value(model).map_err(|_| "openrelay: invalid model metadata")?,
+            );
+            loaded = loaded.saturating_add(1);
+        }
+    }
+    if loaded == 0 {
+        return Err("openrelay: /models listed no supported models".to_owned());
+    }
+    by_api.insert("schema".to_owned(), json!(SCHEMA));
+    Ok((Value::Object(by_api), loaded))
+}
+
+fn write_openrelay(dir: &Path, list: &Value) -> Result<usize, String> {
+    let (catalog, count) = openrelay_catalog(list)?;
+    write_atomic(&cache_path(dir, "openrelay"), &catalog)?;
+    Ok(count)
+}
+
+fn refresh_openrelay(
+    dir: &Path,
+    key: Option<&str>,
+    proxy: Option<&ProxyConfig>,
+) -> Result<usize, String> {
+    let key = key
+        .filter(|key| !key.is_empty())
+        .ok_or("openrelay: no credential")?;
+    let list = get_json(
+        OPENRELAY_MODELS_URL,
+        &[("authorization", format!("Bearer {key}"))],
+        proxy,
+        CAP_BYTES,
+    )?;
+    write_openrelay(dir, &list)
+}
 
 /// The per-provider facts models.dev does not carry: yi's adapter, its endpoint and the effort
 /// ladder a new id inherits; the request shape is derived (`compat`), so no flag is copied.
@@ -51,6 +297,7 @@ pub fn list_url(provider: &str) -> Option<String> {
     Some(
         match provider {
             "anthropic" => "https://api.anthropic.com/v1/models",
+            "openrelay" => OPENRELAY_MODELS_URL,
             "openai" => "https://api.openai.com/v1/models",
             "openrouter" => "https://openrouter.ai/api/v1/models",
             "cursor" => crate::cursor::MODELS_URL,
@@ -262,10 +509,10 @@ pub fn cursor_catalog(list: &Value) -> Result<Value, String> {
     Ok(json!({ "cursor-agent": by_id, "schema": SCHEMA }))
 }
 
-/// A provider whose list is the account's own: without a login there is nothing to fetch, which
-/// is a skip, not a failed refresh.
+/// A provider whose inventory needs its credential; without one there is nothing to fetch,
+/// which is a skip, not a failed refresh.
 pub fn needs_credential(provider: &str) -> bool {
-    matches!(provider, "cursor" | "kimi" | "antigravity")
+    matches!(provider, "cursor" | "kimi" | "antigravity" | "openrelay")
 }
 
 fn refresh_cursor(
@@ -328,6 +575,7 @@ pub fn refresh(
         "cursor" => return refresh_cursor(dir, key, proxy),
         "kimi" => return crate::kimi::refresh(dir, key, proxy),
         "antigravity" => return refresh_antigravity(dir, key, proxy),
+        "openrelay" => return refresh_openrelay(dir, key, proxy),
         _ => {}
     }
     let url = list_url(provider).ok_or_else(|| format!("no adapter for provider {provider}"))?;
@@ -432,3 +680,5 @@ mod tests {
         Ok(())
     }
 }
+#[cfg(test)]
+mod openrelay_tests;
