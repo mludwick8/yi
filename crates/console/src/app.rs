@@ -337,6 +337,9 @@ impl App {
             if let Some(seq) = escape(self.osc_flavor, &format!("yi: {short}"), body) {
                 self.osc_out.push(seq);
             }
+            if self.state.sound && crate::sound::due(note.status) {
+                crate::sound::ping();
+            }
         }
     }
 
