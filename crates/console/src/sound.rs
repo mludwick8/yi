@@ -2,6 +2,8 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 
+use yi_types::event::AgentEvent;
+
 const PING: &[u8] = include_bytes!("../assets/ping.wav");
 
 const PLAYERS: &[(&str, &[&str])] = &[
@@ -22,12 +24,10 @@ fn cache_path() -> Option<PathBuf> {
     Some(path)
 }
 
-/// The two states the queue waits a second for, and the only ones worth a sound.
-pub fn due(status: crate::model::SessionStatus) -> bool {
-    matches!(
-        status,
-        crate::model::SessionStatus::Blocked | crate::model::SessionStatus::DoneUnseen
-    )
+/// True when the agent has finished its run on this session, which is the moment control is back
+/// with the person reading, watched or not.
+pub fn chime_on_agent_end(sound: bool, event: &AgentEvent) -> bool {
+    sound && matches!(event, AgentEvent::AgentEnd { .. })
 }
 
 /// Plays the finished-turn chime, cutting whatever the last one left running. Silent, without a
@@ -86,16 +86,18 @@ mod tests {
     }
 
     #[test]
-    fn a_ping_follows_only_the_two_states_that_wait_for_you() {
-        use crate::model::SessionStatus;
-        assert!(due(SessionStatus::DoneUnseen));
-        assert!(due(SessionStatus::Blocked));
-        for quiet in [
-            SessionStatus::Working,
-            SessionStatus::Idle,
-            SessionStatus::Unknown,
-        ] {
-            assert!(!due(quiet), "a ping for {quiet:?}");
+    fn a_ping_follows_the_agent_ending() {
+        let end = AgentEvent::AgentEnd {
+            messages: Vec::new(),
+            reason: None,
+        };
+        assert!(chime_on_agent_end(true, &end));
+        assert!(
+            !chime_on_agent_end(false, &end),
+            "a silenced console pinged"
+        );
+        for not_end in [AgentEvent::AgentStart, AgentEvent::TurnStart] {
+            assert!(!chime_on_agent_end(true, &not_end), "pinged on {not_end:?}");
         }
     }
 }
