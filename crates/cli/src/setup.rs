@@ -14,10 +14,11 @@ const PROVIDERS: [(&str, &str, &str, &str); 4] = [
 ];
 
 #[rustfmt::skip]
-const MODES: [(ModeName, &str, &str); 3] = [
+const MODES: [(ModeName, &str, &str); 4] = [
     (ModeName::Auto, "Smart (auto): asks only before something it cannot tell is safe", "auto"),
     (ModeName::Ask, "Careful (ask): asks before every action", "ask"),
     (ModeName::Yolo, "Hands-off (yolo): never asks, so only if you trust what it will do", "yolo"),
+    (ModeName::Unsafe, "Unrestricted (unsafe): no prompts, no sandbox, no wall or protected path", "unsafe"),
 ];
 
 type Edit = (Vec<&'static str>, Value);

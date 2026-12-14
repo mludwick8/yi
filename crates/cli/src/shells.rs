@@ -215,6 +215,7 @@ pub fn serve_flags(args: &Args) -> Vec<String> {
         flags.push(
             match args.mode {
                 yi_runtime::PermissionMode::Yolo => "--yolo",
+                yi_runtime::PermissionMode::Unsafe => "--unsafe",
                 yi_runtime::PermissionMode::Auto => "--auto",
                 yi_runtime::PermissionMode::Ask => "--confirm",
             }

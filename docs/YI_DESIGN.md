@@ -614,9 +614,11 @@ journey is `web_search_offline_citations_and_cost`.
 ## 8. Permission
 A pure `decide` over the call, mode, rules, grants, holds and catastrophic context.
 
-- Modes `Ask`, `Auto`, `Yolo`; default `permissions.mode`, else `Auto` (`--confirm`, `--auto`, `--yolo`); one prompt
-  fragment each. Order: catastrophic (every mode), write scope (every mode), configured deny, session
-  rule or grant, configured allow/ask, hold, mode. `Auto` allows reads, in-tree writes and provably safe
+- Modes `Ask`, `Auto`, `Yolo`, `Unsafe`; default `permissions.mode`, else `Auto` (`--confirm`, `--auto`,
+  `--yolo`, `--unsafe`); one prompt fragment each. Order: catastrophic (every mode but `Unsafe`), write
+  scope (every mode but `Unsafe`), configured deny, session rule or grant, configured allow/ask, hold,
+  mode. `Unsafe` answers allow first, builds no sandbox and empties the wall: it is the owner's own
+  authority, named so the trade is deliberate. `Auto` allows reads, in-tree writes and provably safe
   commands, contains the unproven, asks for destructive and egress segments. Commands are
   decided per segment; an unparseable command is its own input.
 - `git_dirs` reads `.git`, `gitdir:` and `commondir` with bounded reads, trusting a pointer only

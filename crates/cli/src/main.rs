@@ -271,6 +271,9 @@ fn build_session(
         session.charge_token_lease(args.reopen.spent);
     }
     let mut wall = args.wall(&cwd, &work)?;
+    if args.mode == yi_runtime::PermissionMode::Unsafe {
+        wall = yi_runtime::Wall::default();
+    }
     let container = lanes::contain(args, lane.as_ref(), &mut wall)?;
     let broker = std::sync::Arc::new(
         yi_runtime::PermissionBroker::new(

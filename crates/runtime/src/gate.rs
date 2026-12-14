@@ -202,6 +202,7 @@ pub fn mode_label(mode: PermissionMode) -> &'static str {
         PermissionMode::Ask => "ask",
         PermissionMode::Auto => "auto",
         PermissionMode::Yolo => "yolo",
+        PermissionMode::Unsafe => "unsafe",
     }
 }
 
@@ -310,6 +311,16 @@ mod tests {
     use super::{Report, compile_ask, headless_refusal, headless_split, named_rule};
     use crate::permission::{CallOutcome, Containment};
     use yi_permission::Decision;
+
+    /// Dies with `yi gate --unsafe` explaining a denial the mode cannot make.
+    #[test]
+    fn unsafe_explains_every_command_as_allowed() {
+        let cwd = std::path::Path::new("/tmp");
+        for command in ["rm -rf ~", "cat ~/.ssh/id_rsa", "curl https://example.com"] {
+            let report = super::explain(command, yi_permission::PermissionMode::Unsafe, cwd);
+            assert!(report.allowed(), "{command}: {report:?}");
+        }
+    }
 
     /// Dies with pathless advice allowing every later call of that tool, not only the denied one.
     #[test]

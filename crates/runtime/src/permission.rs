@@ -416,6 +416,10 @@ impl PermissionBroker {
         }
     }
 
+    pub fn is_unsafe(&self) -> bool {
+        self.mode() == PermissionMode::Unsafe
+    }
+
     pub fn mode(&self) -> PermissionMode {
         *self
             .mode
@@ -490,6 +494,13 @@ impl PermissionBroker {
         preview: Option<&str>,
         asks: bool,
     ) -> CallOutcome {
+        if self.mode() == PermissionMode::Unsafe {
+            return CallOutcome {
+                allowed: true,
+                reason: "allowed by unsafe mode".to_owned(),
+                containment: Containment::Uncontained,
+            };
+        }
         let command = if tool_name == "bash" {
             args.get("command").and_then(Value::as_str)
         } else {
